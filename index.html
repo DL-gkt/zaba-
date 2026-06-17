@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Frogger: Reverse Run Pro</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: #1a1a1a;
+            color: #fff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+
+        #game-container {
+            position: relative;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            border-radius: 8px;
+            overflow: hidden;
+        }
+
+        canvas {
+            display: block;
+            background: #111;
+        }
+
+        .overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.85);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.3s ease;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        h1 {
+            color: #4CAF50;
+            font-size: 42px;
+            margin-bottom: 10px;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            text-shadow: 0 0 10px rgba(76, 175, 80, 0.5);
+        }
+
+        p {
+            font-size: 18px;
+            margin-bottom: 25px;
+            text-align: center;
+            line-height: 1.6;
+            color: #ccc;
+        }
+
+        button {
+            background: #4CAF50;
+            color: white;
+            border: none;
+            padding: 12px 35px;
+            font-size: 20px;
+            font-weight: bold;
+            border-radius: 25px;
+            cursor: pointer;
+            transition: transform 0.1s, background 0.2s;
+            box-shadow: 0 5px 15px rgba(76, 175, 80, 0.4);
+        }
+
+        button:hover {
+            background: #45a049;
+            transform: scale(1.05);
+        }
+
+        #game-over-title {
+            color: #f44336;
+            text-shadow: 0 0 10px rgba(244, 67, 54, 0.5);
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas" width="600" height="700"></canvas>
+
+    <div id="start-screen" class="overlay">
+        <h1>Frogger: Reverse Run</h1>
+        <p>Pomoz žábě skákat dolů přes silnici až do řeky!</p>
+        <button id="start-btn">Spustit hru</button>
+    </div>
+
+    <div id="game-over-screen" class="overlay hidden">
+        <h1 id="game-over-title">Game Over</h1>
+        <p style="font-size: 24px;">Dosáhl jsi skóre: <span id="final-score" style="color: #FFD700; font-weight: bold;">0</span></p>
+        <button id="restart-btn">Hrát znovu</button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    const startScreen = document.getElementById('start-screen');
+    const gameOverScreen = document.getElementById('game-over-screen');
+    const startBtn = document.getElementById('start-btn');
+    const restartBtn = document.getElementById('restart-btn');
+    const finalScoreSpan = document.getElementById('final-score');
+
+    // GRID SYSTÉM (Každý řádek má přesně 50px výšku)
+    const GRID_SIZE = 50;
+    
+    // Rozvržení řádků (Y souřadnice)
+    // Řádek 0, 1: Horní startovní zóna (indexy 0 a 1 -> Y: 50, 100)
+    // Řádek 2 až 7: Silnice (6 pruhů -> Y: 150, 200, 250, 300, 350, 400)
+    // Řádek 8: Bezpečný chodník (Y: 450)
+    // Řádek 9 až 11: Cílová řeka (Y: 500, 550, 600)
+    
+    let gameState = 'START';
+    let score = 0;
+    let highScore = 0;
+    let lives = 3;
+    let level = 1;
+
+    let frog = {
+        gridX: 6, // startovní sloupec (prostředek)
+        gridY: 1, // startovní řádek (horní zóna)
+        width: 40,
+        height: 40,
+        invulnerable: false,
+        invulnerableTimer: 0,
+        dashCooldown: 0
+    };
+
+    let cars = [];
+    let fly = { gridX: -1, gridY: -1, active: false, timer: 0 };
+
+    // Definice pruhů na silnici (od řádku 2 do 7)
+    const lanes = [
+        { gridY: 2, direction: 1,  speed: 2.0, type: 'normal' },
+        { gridY: 3, direction: -1, speed: 1.5, type: 'truck' },
+        { gridY: 4, direction: 1,  speed: 4.0, type: 'sport' },
+        { gridY: 5, direction: -1, speed: 2.2, type: 'normal' },
+        { gridY: 6, direction: 1,  speed: 1.8, type: 'truck' },
+        { gridY: 7, direction: -1, speed: 4.5, type: 'sport' }
+    ];
+
+    const carTypes = {
+        normal: { width: 65, color: '#3a86ff' },
+        truck:  { width: 110, color: '#ffbe0b' },
+        sport:  { width: 60, color: '#ff006e' }
+    };
+
+    function getPixelsX(gridX) { return gridX * GRID_SIZE + (GRID_SIZE - frog.width) / 2; }
+    function getPixelsY(gridY) { return gridY * GRID_SIZE + (GRID_SIZE - frog.height) / 2; }
+
+    function resetFrog() {
+        frog.gridX = 6;
+        frog.gridY = 1;
+        // POŽADAVEK: Po resetu (smrti) ŽÁDNÁ dočasná nesmrtelnost
+        frog.invulnerable = false;
+        frog.invulnerableTimer = 0;
+    }
+
+    function initGame() {
+        score = 0;
+        lives = 3;
+        level = 1;
+        // Obnovíme výchozí rychlosti pruhů
+        lanes[0].speed = 2.0; lanes[1].speed = 1.5; lanes[2].speed = 4.0;
+        lanes[3].speed = 2.2; lanes[4].speed = 1.8; lanes[5].speed = 4.5;
+        resetFrog();
+        spawnCars();
+    }
+
+    function spawnCars() {
+        cars = [];
+        lanes.forEach(lane => {
+            let config = carTypes[lane.type];
+            let count = lane.type === 'truck' ? 2 : 3;
+            for(let i = 0; i < count; i++) {
+                cars.push({
+                    x: Math.random() * canvas.width,
+                    y: lane.gridY * GRID_SIZE + (GRID_SIZE - 32) / 2,
+                    gridY: lane.gridY,
+                    width: config.width,
+                    height: 32,
+                    speed: lane.speed * lane.direction,
+                    color: config.color
+                });
+            }
+        });
+    }
+
+    function spawnFly() {
+        if (Math.random() < 0.003 && !fly.active) {
+            let randomLane = lanes[Math.floor(Math.random() * lanes.length)];
+            fly.gridX = Math.floor(Math.random() * 11) + 1; // náhodný sloupec 1-11
+            fly.gridY = randomLane.gridY;
+            fly.active = true;
+            fly.timer = 300; 
+        }
+    }
+
+    // POHYB POUZE PO CELÝCH POLÍCH (GRIDU)
+    window.addEventListener('keydown', (e) => {
+        if (gameState !== 'PLAYING') return;
+
+        let targetX = frog.gridX;
+        let targetY = frog.gridY;
+
+        if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+            targetY--;
+        }
+        if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+            targetY++;
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+            targetX--;
+        }
+        if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+            targetX++;
+        }
+
+        // Super skok (Dash) na mezerník - skočí o 2 pruhy dolů
+        if (e.key === ' ' && frog.dashCooldown === 0) {
+            targetY += 2;
+            frog.dashCooldown = 300; 
+        }
+
+        // Kontrola hranic herní plochy (12 sloupců, 13 řádků)
+        if (targetX >= 0 && targetX <= 11) {
+            frog.gridX = targetX;
+        }
+        if (targetY >= 1 && targetY <= 11) {
+            frog.gridY = targetY;
+        }
+
+        // Kontrola vítězství v kole (Dosažení řeky - řádek 9 a nižší)
+        if (frog.gridY >= 9) {
+            score += 500 + (level * 100);
+            level++;
+            lanes.forEach(l => l.speed += 0.4); // Zrychlení aut
+            resetFrog();
+            spawnCars();
+        }
+    });
+
+    // Vykreslení ŽÁBY pomocí vektorových tvarů (Kulaté tělo, nohy, oči)
+    function drawFrog(ctx, x, y, width, height, isInvulnerable) {
+        ctx.save();
+        
+        // Pokud má štít z mouchy, svítí azurově, jinak je zelená
+        let mainColor = isInvulnerable ? '#00ffff' : '#2ecc71';
+        let darkColor = isInvulnerable ? '#00b3b3' : '#27ae60';
+
+        // Centrum žáby
+        let cx = x + width / 2;
+        let cy = y + height / 2;
+
+        // 1. ZADNÍ NOHY
+        ctx.fillStyle = darkColor;
+        ctx.beginPath();
+        ctx.arc(cx - 14, cy + 10, 8, 0, Math.PI * 2);
+        ctx.arc(cx + 14, cy + 10, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 2. PŘEDNÍ NOHY
+        ctx.beginPath();
+        ctx.arc(cx - 12, cy - 10, 5, 0, Math.PI * 2);
+        ctx.arc(cx + 12, cy - 10, 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 3. HLAVNÍ TĚLO
+        ctx.fillStyle = mainColor;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy + 2, 14, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 4. HLAVA
+        ctx.beginPath();
+        ctx.arc(cx, cy - 8, 11, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 5. OČI (Směřují dolů k silnici)
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(cx - 6, cy - 10, 4, 0, Math.PI * 2);
+        ctx.arc(cx + 6, cy - 10, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Zorničky
+        ctx.fillStyle = '#000';
+        ctx.beginPath();
+        ctx.arc(cx - 6, cy - 9, 1.8, 0, Math.PI * 2);
+        ctx.arc(cx + 6, cy - 9, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+    }
+
+    function update() {
+        if (gameState !== 'PLAYING') return;
+
+        if (frog.dashCooldown > 0) frog.dashCooldown--;
+        if (frog.invulnerableTimer > 0) {
+            frog.invulnerableTimer--;
+            if (frog.invulnerableTimer === 0) frog.invulnerable = false;
+        }
+
+        // Pohyb aut
+        cars.forEach(car => {
+            car.x += car.speed;
+
+            if (car.speed > 0 && car.x > canvas.width) car.x = -car.width;
+            else if (car.speed < 0 && car.x < -car.width) car.x = canvas.width;
+
+            // Kontrola kolize (Přepočet gridu žáby na pixely pro přesný hit-test)
+            let fX = getPixelsX(frog.gridX);
+            let fY = getPixelsY(frog.gridY);
+
+            if (car.gridY === frog.gridY && !frog.invulnerable) {
+                if (fX < car.x + car.width && fX + frog.width > car.x) {
+                    // ŽÁBA BYLA SRAŽENA
+                    lives--;
+                    if (lives <= 0) {
+                        gameState = 'GAMEOVER';
+                        if(score > highScore) highScore = score;
+                        finalScoreSpan.innerText = score;
+                        gameOverScreen.classList.remove('hidden');
+                    } else {
+                        resetFrog(); // Vrátí se nahoru BEZ nesmrtelnosti
+                    }
+                }
+            }
+        });
+
+        // Moucha (Power-up)
+        spawnFly();
+        if (fly.active) {
+            fly.timer--;
+            if (fly.timer <= 0) fly.active = false;
+
+            // Chycení mouchy (musí být na stejném grid políčku)
+            if (frog.gridX === fly.gridX && frog.gridY === fly.gridY) {
+                fly.active = false;
+                score += 200;
+                frog.invulnerable = true;
+                frog.invulnerableTimer = 180; // S mouchou máš 3 sekundy štít!
+            }
+        }
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // 1. POZADÍ A PRUHY (Přesně podle GRID_SIZE)
+        // Horní bezpečná zóna (Tráva - řádek 0 a 1)
+        ctx.fillStyle = '#2ecc71';
+        ctx.fillRect(0, 0, canvas.width, 150);
+
+        // Silnice (Pruhy pro auta - řádek 2 až 7)
+        ctx.fillStyle = '#34495e';
+        ctx.fillRect(0, 150, canvas.width, 300);
+
+        // Vykreslení čar mezi pruhy silnice
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+        ctx.lineWidth = 2;
+        for (let i = 4; i <= 8; i++) {
+            ctx.setLineDash([20, 15]);
+            ctx.beginPath();
+            ctx.moveTo(0, i * GRID_SIZE);
+            ctx.lineTo(canvas.width, i * i * GRID_SIZE);
+            ctx.stroke();
+        }
+        ctx.setLineDash([]);
+
+        // Spodní bezpečný chodník (Řádek 8)
+        ctx.fillStyle = '#e67e22';
+        ctx.fillRect(0, 450, canvas.width, 50);
+
+        // Spodní cílová řeka (Řádek 9 až 12)
+        ctx.fillStyle = '#3498db';
+        ctx.fillRect(0, 500, canvas.width, 150);
+
+        // Efekt vln v řece
+        ctx.fillStyle = '#2980b9';
+        for(let i = 0; i < canvas.width; i += 60) {
+            ctx.fillRect(i + (Date.now()/30 % 30), 540, 30, 8);
+            ctx.fillRect(i - (Date.now()/20 % 30), 590, 20, 8);
+        }
+
+        // 2. VYKRESLENÍ AUT
+        cars.forEach(car => {
+            ctx.fillStyle = car.color;
+            ctx.beginPath();
+            ctx.roundRect(car.x, car.y, car.width, car.height, 6);
+            ctx.fill();
+
+            // Světla aut
+            ctx.fillStyle = '#fffdf0';
+            if (car.speed > 0) {
+                ctx.fillRect(car.x + car.width - 6, car.y + 4, 5, 4);
+                ctx.fillRect(car.x + car.width - 6, car.y + car.height - 8, 5, 4);
+            } else {
+                ctx.fillRect(car.x + 2, car.y + 4, 5, 4);
+                ctx.fillRect(car.x + 2, car.y + car.height - 8, 5, 4);
+            }
+        });
+
+        // 3. VYKRESLENÍ MOUCHY
+        if (fly.active) {
+            let fx = fly.gridX * GRID_SIZE + GRID_SIZE/2;
+            let fy = fly.gridY * GRID_SIZE + GRID_SIZE/2;
+            
+            ctx.fillStyle = '#f1c40f';
+            ctx.beginPath();
+            ctx.arc(fx, fy, 7, 0, Math.PI * 2);
+            ctx.fill();
+            // Křídla mouchy
+            ctx.fillStyle = 'rgba(255,255,255,0.6)';
+            ctx.fillRect(fx - 10, fy - 4, 6, 4);
+            ctx.fillRect(fx + 4, fy - 4, 6, 4);
+        }
+
+        // 4. VYKRESLENÍ ŽÁBY (Vypočteno přesně podle jejího gridu)
+        let frogX = getPixelsX(frog.gridX);
+        let frogY = getPixelsY(frog.gridY);
+        
+        // Efekt blikání pouze pokud má štít z mouchy
+        if (!frog.invulnerable || Math.floor(Date.now() / 100) % 2 === 0) {
+            drawFrog(ctx, frogX, frogY, frog.width, frog.height, frog.invulnerable);
+        }
+
+        // 5. HORNÍ PANEL (UI HUD)
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, canvas.width, 50);
+
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 15px sans-serif';
+        ctx.fillText(`Skóre: ${score}`, 20, 32);
+        ctx.fillText(`Level: ${level}`, 160, 32);
+
+        ctx.fillText(`Životy: `, 300, 32);
+        ctx.fillStyle = '#e74c3c';
+        for(let i = 0; i < lives; i++) {
+            ctx.fillText('❤', 360 + (i * 20), 32);
+        }
+
+        // Cooldown bar super skoku v UI panelu
+        ctx.fillStyle = '#fff';
+        ctx.fillText(`Skok: `, 460, 32);
+        ctx.fillStyle = frog.dashCooldown === 0 ? '#2ecc71' : '#555';
+        ctx.fillRect(510, 18, 60, 16);
+        if(frog.dashCooldown > 0) {
+            ctx.fillStyle = '#e74c3c';
+            ctx.fillRect(510, 18, (frog.dashCooldown / 300) * 60, 16);
+        }
+    }
+
+    function gameLoop() {
+        update();
+        draw();
+        requestAnimationFrame(gameLoop);
+    }
+
+    startBtn.addEventListener('click', () => {
+        startScreen.classList.add('hidden');
+        gameState = 'PLAYING';
+        initGame();
+    });
+
+    restartBtn.addEventListener('click', () => {
+        gameOverScreen.classList.add('hidden');
+        gameState = 'PLAYING';
+        initGame();
+    });
+
+    gameLoop();
+</script>
+
+</body>
+</html>
